@@ -1,0 +1,53 @@
+name: Telegram Auto-Sync to Website
+
+on:
+  schedule:
+    # Run automatically every 30 minutes (24/7 even when PC is off)
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (preview without writing to Firestore)'
+        required: false
+        default: 'false'
+        type: boolean
+      default_restricted:
+        description: 'Hold new auto-imported books as restricted=true until reviewed'
+        required: false
+        default: 'false'
+        type: boolean
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Python dependencies
+        run: pip install telethon pymupdf
+
+      - name: Run incremental Telegram -> Firestore auto-sync
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          TG_SESSION_STRING: ${{ secrets.TG_SESSION_STRING }}
+          TG_CHAT_NAME: ${{ secrets.TG_CHAT_NAME }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+        run: |
+          FLAGS="--incremental --auto-publish"
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            FLAGS="$FLAGS --dry-run"
+          fi
+          if [ "${{ inputs.default_restricted }}" = "true" ]; then
+            FLAGS="$FLAGS --default-restricted"
+          fi
+          python scripts/telegram-sync.py $FLAGS
