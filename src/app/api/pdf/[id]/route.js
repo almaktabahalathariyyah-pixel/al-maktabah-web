@@ -1,5 +1,5 @@
 import { resolveReader, tokenFrom, fetchDocAsUser } from '@/lib/serverAuth';
-import { probeDrive, driveDownloadUrl, BLOCK_REASONS } from '@/lib/driveHealth';
+import { driveDownloadUrl, BLOCK_REASONS } from '@/lib/driveHealth';
 import { unavailableHtml } from '@/lib/unavailablePage';
 
 export const runtime = 'edge';
@@ -13,11 +13,57 @@ function driveIdFrom(url) {
   return byQuery ? byQuery[1] : null;
 }
 
-function textError(message, status) {
-  return new Response(message, {
-    status,
-    headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-  });
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function errorResponse(message, status, action) {
+  if (action === 'download') {
+    return new Response(message, {
+      status,
+      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  }
+  const showLogin = status === 401 || status === 403;
+  const html = `<!DOCTYPE html>
+<html lang="th"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ไม่สามารถเปิดหนังสือได้</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: grid; place-items: center; min-height: 100vh;
+    background: #141716; color: #eef4f1; padding: 2rem; line-height: 1.75;
+  }
+  .box {
+    max-width: 28rem; width: 100%; text-align: center;
+    background: #1c2220; border: 1px solid #2b3530;
+    border-radius: 18px; padding: 2.25rem 1.75rem;
+  }
+  h1 { font-size: 1.15rem; font-weight: 600; margin-bottom: 0.65rem; }
+  p { color: #b5c4bd; font-size: 0.94rem; }
+  .acts { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 1.5rem; }
+  a { display: block; text-decoration: none; border-radius: 999px; padding: 0.75rem 1.4rem; font-weight: 600; font-size: 0.9rem; }
+  .primary { background: #3ee6a0; color: #04140d; }
+  .ghost { background: transparent; color: #b5c4bd; border: 1px solid #35423c; }
+</style>
+</head><body>
+  <div class="box">
+    <h1>ไม่สามารถเปิดหนังสือได้</h1>
+    <p>${escapeHtml(message)}</p>
+    <div class="acts">
+      ${showLogin ? '<a class="primary" href="/login" target="_top">เข้าสู่ระบบ / ตรวจสอบบัญชี</a>' : ''}
+      <a class="ghost" href="/" target="_top">กลับหน้าหลัก</a>
+    </div>
+  </div>
+</body></html>`;
+  return htmlPage(html, status);
 }
 
 function htmlPage(html, status = 200) {
@@ -105,44 +151,53 @@ async function serveFromTelegram({ telegramFileId, title, action }) {
 }
 
 /**
- * Streams the Drive copy through this origin.
- *
- * Redirecting to Drive's /preview page was handing the reader Google's viewer
- * inside our iframe, chrome and all — including its pop-out button, which took
- * them straight out of the library and into Drive. Serving the bytes ourselves
- * means the browser's own PDF viewer renders it: no Drive branding, no way out
- * of the site, and the Drive file id is never exposed to the page.
- *
- * Returns null when Drive does not hand over a file, so the caller can fail
- * over to the mirror exactly as before.
+ * Fetches the Drive copy in a SINGLE round trip (instead of probing first and
+ * fetching again). Streams the PDF bytes immediately when Drive serves the file;
+ * otherwise classifies the block reason so the caller can fail over to Telegram
+ * or show an explanatory page.
  */
-async function serveFromDrive({ driveId, title, action }) {
+async function fetchDriveOrClassify({ driveId, title, action }) {
   try {
-    const res = await fetch(driveDownloadUrl(driveId), { redirect: 'follow' });
-    if (!res.ok) return null;
+    const res = await fetch(driveDownloadUrl(driveId), {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000),
+    });
+
+    if (res.status === 404) return { ok: false, reason: BLOCK_REASONS.missing };
+    if (res.status === 403) return { ok: false, reason: BLOCK_REASONS.quota };
 
     const type = (res.headers.get('content-type') || '').toLowerCase();
-    // An HTML body here is a Drive interstitial, not a book.
-    if (type.includes('text/html')) return null;
+
+    if (type.includes('text/html')) {
+      const body = await res.text().catch(() => '');
+      if (/quota|too many users|can't view or download|cannot be downloaded/i.test(body)) {
+        return { ok: false, reason: BLOCK_REASONS.quota };
+      }
+      if (/sign in|permission|request access|need access/i.test(body)) {
+        return { ok: false, reason: BLOCK_REASONS.permission };
+      }
+      return { ok: false, reason: BLOCK_REASONS.quota };
+    }
+
+    if (!res.ok) return { ok: false, reason: BLOCK_REASONS.network };
 
     const disposition = action === 'download' ? 'attachment' : 'inline';
     const safeName = encodeURIComponent(`${title}.pdf`);
 
-    return new Response(res.body, {
-      headers: {
-        'Content-Type': 'application/pdf',
-        'Content-Disposition': `${disposition}; filename*=UTF-8''${safeName}`,
-        'Cache-Control': 'private, no-store',
-        // The reader's ID token travels in this URL — an <iframe src> and a
-        // window.open() cannot carry an Authorization header, which is why
-        // tokenFrom() accepts ?token= at all. Nothing this document loads may
-        // therefore be allowed to send a Referer, or the token rides along.
-        'Referrer-Policy': 'no-referrer',
-        'X-Maktabah-Source': 'drive',
-      },
-    });
+    return {
+      ok: true,
+      response: new Response(res.body, {
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': `${disposition}; filename*=UTF-8''${safeName}`,
+          'Cache-Control': 'private, no-store',
+          'Referrer-Policy': 'no-referrer',
+          'X-Maktabah-Source': 'drive',
+        },
+      }),
+    };
   } catch {
-    return null;
+    return { ok: false, reason: BLOCK_REASONS.network };
   }
 }
 
@@ -211,7 +266,7 @@ export async function GET(request, { params }) {
     const apiKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
 
     const reader = await resolveReader(tokenFrom(request));
-    if (reader.error) return textError(reader.error, reader.status);
+    if (reader.error) return errorResponse(reader.error, reader.status, action);
 
     // Fetch the book before deciding on access: a public title only needs a
     // signed-in reader; approval is what unlocks the restricted shelf.
@@ -219,14 +274,14 @@ export async function GET(request, { params }) {
     const docRes = await fetchDocAsUser(projectId, `books/${id}`, tokenFrom(request));
 
     if (!docRes.ok) {
-      if (docRes.status === 404) return textError('ไม่พบหนังสือเล่มนี้', 404);
-      return textError('ฐานข้อมูลขัดข้อง', 500);
+      if (docRes.status === 404) return errorResponse('ไม่พบหนังสือเล่มนี้', 404, action);
+      return errorResponse('ฐานข้อมูลขัดข้อง', 500, action);
     }
 
     const fields = (await docRes.json())?.fields || {};
 
     if (fields.restricted?.booleanValue === true && !reader.isApproved) {
-      return textError('หนังสือเล่มนี้เปิดให้เฉพาะสมาชิกที่ได้รับอนุมัติ', 403);
+      return errorResponse('หนังสือเล่มนี้เปิดให้เฉพาะสมาชิกที่ได้รับอนุมัติ', 403, action);
     }
 
     const telegramFileId = fields.telegramFileId?.stringValue;
@@ -252,19 +307,13 @@ export async function GET(request, { params }) {
       );
     }
 
-    // ---- 2. Google Drive, but only if it will actually serve --------------
+    // ---- 2. Google Drive in a single round trip ----------------------------
     if (driveUrl) {
       const driveId = driveIdFrom(driveUrl);
 
       if (driveId) {
-        const health = await probeDrive(driveId);
-
-        if (health.ok) {
-          // Proxied, not redirected — see serveFromDrive. A redirect is what
-          // put Google's viewer (and its "open in Drive" button) on the page.
-          const served = await serveFromDrive({ driveId, title, action });
-          if (served) return served;
-        }
+        const result = await fetchDriveOrClassify({ driveId, title, action });
+        if (result.ok) return result.response;
 
         // ---- 3. Drive is blocked — fail over to the mirror silently -------
         if (telegramFileId) {
@@ -275,7 +324,7 @@ export async function GET(request, { params }) {
         // ---- 4. Nothing left to try. Explain, do not just fail. -----------
         return htmlPage(
           unavailableHtml({
-            reason: health.reason,
+            reason: result.reason,
             title,
             contact: await loadContact(projectId, apiKey),
             retryUrl,
@@ -317,6 +366,6 @@ export async function GET(request, { params }) {
     );
   } catch (error) {
     console.error('PDF Proxy Error:', error);
-    return textError('เกิดข้อผิดพลาดภายในระบบ', 500);
+    return errorResponse('เกิดข้อผิดพลาดภายในระบบ', 500, action);
   }
 }
