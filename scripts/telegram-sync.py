@@ -207,7 +207,11 @@ def inspect_drive_pdf(item: dict, default_restricted: bool = False) -> dict | No
                 else:
                     m_fn2 = re.search(r'filename="?([^";\r\n]+)"?', cd, re.I)
                     if m_fn2:
-                        filename = m_fn2.group(1)
+                        raw_fn = m_fn2.group(1)
+                        try:
+                            filename = raw_fn.encode("latin-1").decode("utf-8")
+                        except Exception:
+                            filename = raw_fn
             data = resp.read()
     except Exception as e:
         print(f"   [skip] Could not download Drive PDF {did}: {e}", flush=True)
