@@ -101,7 +101,7 @@ CATEGORY_RULES = [
 def load_env():
     env = dict(os.environ)
     if ENV_FILE.exists():
-        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        for line in ENV_FILE.read_text(encoding="utf-8-sig").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -363,15 +363,28 @@ async def find_chats(client: TelegramClient, names: list[str]):
     async for d in client.iter_dialogs():
         dialogs.append(d)
     matched = []
-    for name in names:
-        needle = name.strip().lower()
+    seen_ids = set()
+    for raw in names:
+        needle = raw.strip()
         if not needle:
             continue
-        hit = next((d.entity for d in dialogs if d.name and needle in d.name.lower()), None)
-        if hit:
-            matched.append((name.strip(), hit))
-        else:
-            print(f"WARNING: Telegram chat not found: {name!r}", flush=True)
+        low = needle.lower()
+        uname = low.lstrip("@")
+        hit = None
+        if needle.isdigit():
+            hit = next((d.entity for d in dialogs if str(d.entity.id) == needle), None)
+        if not hit:
+            hit = next(
+                (d.entity for d in dialogs if getattr(d.entity, "username", None) and d.entity.username.lower() == uname),
+                None,
+            )
+        if not hit:
+            hit = next((d.entity for d in dialogs if d.name and low in d.name.lower()), None)
+        if hit and hit.id not in seen_ids:
+            seen_ids.add(hit.id)
+            matched.append((needle, hit))
+        elif not hit:
+            print(f"WARNING: Telegram chat not found: {needle!r}", flush=True)
     return matched
 
 
