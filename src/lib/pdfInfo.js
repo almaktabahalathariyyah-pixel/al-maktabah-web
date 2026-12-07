@@ -221,15 +221,59 @@ async function ocrFallbackText(doc) {
 }
 
 /**
+ * Extracts embedded PDF bookmarks (outline) into "Chapter Title | Page" lines
+ * so the admin form gets a ready-to-edit Table of Contents automatically.
+ */
+async function extractOutlineToc(doc, maxEntries = 35) {
+  try {
+    const outline = await doc.getOutline();
+    if (!Array.isArray(outline) || outline.length === 0) return '';
+
+    const entries = [];
+    const walk = async (items, depth = 0) => {
+      for (const item of items) {
+        if (entries.length >= maxEntries) return;
+        const title = String(item?.title || '').replace(/\s+/g, ' ').trim();
+        if (title) {
+          let page = null;
+          try {
+            let dest = item.dest;
+            if (typeof dest === 'string') {
+              dest = await doc.getDestination(dest);
+            }
+            if (Array.isArray(dest) && dest[0]) {
+              const idx = await doc.getPageIndex(dest[0]);
+              if (Number.isInteger(idx) && idx >= 0) page = idx + 1;
+            }
+          } catch {
+            // Destination couldn't be resolved; keep title without page
+          }
+          const prefix = depth > 0 ? '— ' : '';
+          entries.push(page ? `${prefix}${title} | ${page}` : `${prefix}${title}`);
+        }
+        if (depth < 1 && Array.isArray(item?.items) && item.items.length > 0) {
+          await walk(item.items, depth + 1);
+        }
+      }
+    };
+
+    await walk(outline, 0);
+    return entries.join('\n');
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Reads `file`'s page count, embedded Author metadata, and (best-effort)
- * author, translator, language and publication year out of its first pages
- * of text.
+ * author, translator, language, publication year, and embedded TOC out of
+ * its first pages.
  *
  * Never throws — a file pdf.js cannot parse comes back as all-empty, the
  * same as a file with nothing to find.
  */
 export async function extractPdfInfo(file) {
-  const result = { pages: 0, author: '', translator: '', year: '', language: '' };
+  const result = { pages: 0, author: '', translator: '', year: '', language: '', toc: '', sampleText: '' };
   let doc = null;
 
   try {
@@ -286,6 +330,8 @@ export async function extractPdfInfo(file) {
     if (result.translator && !looksLikeName(result.translator)) result.translator = '';
     result.year = extractYear(text);
     result.language = detectLanguage(text);
+    result.toc = await extractOutlineToc(doc);
+    result.sampleText = text.slice(0, 4500).trim();
   } catch (err) {
     console.warn('Could not read info from', file.name, err?.message || err);
   } finally {

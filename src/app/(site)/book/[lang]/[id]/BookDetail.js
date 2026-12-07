@@ -3,7 +3,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { ArrowLeft, Download, Bookmark, Check, User, BookOpen, Lock, LifeBuoy, Share2 } from 'lucide-react';
+import { ArrowLeft, Download, Bookmark, Check, User, BookOpen, Lock, LifeBuoy, Share2, Volume2, Pause, Square, Loader2, Tag, ListTree } from 'lucide-react';
 import BookCover from '@/components/BookCover';
 import { db } from '@/lib/firebase';
 import {
@@ -28,6 +28,9 @@ import { asList, joinPeople } from '@/lib/people';
 import { readBookCache } from '@/lib/bookCatalog';
 import { findSeriesBooks, parseSeries } from '@/lib/series';
 import { getReadingProgress } from '@/lib/readingProgress';
+import { parseToc } from '@/lib/bookToc';
+import { splitIntoChunks } from '@/lib/ttsText';
+import { useNeuralReader } from '@/lib/useNeuralReader';
 import styles from './page.module.css';
 
 export default function BookDetail({ lang, id }) {
@@ -47,6 +50,8 @@ export default function BookDetail({ lang, id }) {
   // Shows for a moment after the link is copied. A share that gives no sign it
   // happened gets pressed three times.
   const [copied, setCopied] = useState(false);
+
+  const previewReader = useNeuralReader({ initialVoice: 'auto-male', initialRate: 1.0 });
 
   // The book itself never depends on who is reading, so it loads once.
   useEffect(() => {
@@ -368,8 +373,22 @@ export default function BookDetail({ lang, id }) {
     ['จำนวนหน้า', book.pages ? `${book.pages} หน้า` : ''],
     ['ภาษา', book.language],
     ['ประเภท', book.type],
+    ['ระดับผู้อ่าน', book.level],
     ['ขนาดไฟล์', book.size],
   ].filter(([, value]) => value !== undefined && value !== null && String(value).trim() !== '' && String(value).trim() !== '-');
+
+  const topics = asList(book.topics);
+  const tocEntries = parseToc(book.toc);
+  const audioPreviewText = [book.title, book.teaser, book.description]
+    .filter((s) => typeof s === 'string' && s.trim())
+    .join('\n\n');
+  const hasAudioPreview = Boolean((book.teaser || book.description) && audioPreviewText.trim());
+
+  const handleToggleAudioPreview = () => {
+    if (!hasAudioPreview) return;
+    const chunks = splitIntoChunks(audioPreviewText, 420);
+    previewReader.togglePlayPause(chunks);
+  };
 
   return (
     <div className="container">
@@ -465,7 +484,12 @@ export default function BookDetail({ lang, id }) {
         {/* ---------- Main text ---------- */}
         <div className={styles.main}>
           <header className={styles.header}>
-            {book.category && <p className="eyebrow">{book.category}</p>}
+            {(book.category || book.level) && (
+              <div className={styles.metaBadges}>
+                {book.category && <p className="eyebrow" style={{ margin: 0 }}>{book.category}</p>}
+                {book.level && <span className={styles.levelBadge}>ระดับ: {book.level}</span>}
+              </div>
+            )}
             <h1 className={styles.title} dir="auto">{book.title}</h1>
             {asList(book.author).length > 0 && (
               /* Each author is its own link into the shelf's person filter —
@@ -485,7 +509,67 @@ export default function BookDetail({ lang, id }) {
             )}
           </header>
 
+          {book.teaser && (
+            <div className={styles.teaserBox}>
+              <p className={styles.teaserText} dir="auto">{book.teaser}</p>
+            </div>
+          )}
+
+          {hasAudioPreview && (
+            <div className={styles.previewAudioBar}>
+              <button
+                type="button"
+                className={`${styles.audioBtn} ${previewReader.status === 'playing' ? styles.audioBtnActive : ''}`}
+                onClick={handleToggleAudioPreview}
+                disabled={previewReader.status === 'loading'}
+              >
+                {previewReader.status === 'loading' ? (
+                  <>
+                    <Loader2 size={14} className={styles.spin} /> กำลังสร้างเสียง…
+                  </>
+                ) : previewReader.status === 'playing' ? (
+                  <>
+                    <Pause size={14} /> พักเสียงแนะนำหนังสือ
+                  </>
+                ) : (
+                  <>
+                    <Volume2 size={14} /> {previewReader.status === 'paused' ? 'ฟังต่อ' : 'ฟังคำแนะนำหนังสือ'}
+                  </>
+                )}
+              </button>
+              {previewReader.status !== 'idle' && (
+                <button
+                  type="button"
+                  className={styles.audioBtn}
+                  onClick={previewReader.stop}
+                  aria-label="หยุดฟัง"
+                >
+                  <Square size={13} /> หยุด
+                </button>
+              )}
+              {previewReader.error && (
+                <span className={styles.audioHint} style={{ color: 'var(--hot)' }}>
+                  {previewReader.error}
+                </span>
+              )}
+            </div>
+          )}
+
           {book.description && <p className={styles.description} dir="auto">{book.description}</p>}
+
+          {topics.length > 0 && (
+            <div className={styles.topicList} aria-label="หัวข้อสำคัญในเล่ม">
+              {topics.map((topic) => (
+                <Link
+                  key={topic}
+                  href={`/?q=${encodeURIComponent(topic)}`}
+                  className={styles.topicChip}
+                >
+                  <Tag size={11} /> {topic}
+                </Link>
+              ))}
+            </div>
+          )}
 
           {specs.length > 0 && (
             <dl className={styles.specs}>
@@ -496,6 +580,37 @@ export default function BookDetail({ lang, id }) {
                 </div>
               ))}
             </dl>
+          )}
+
+          {tocEntries.length > 0 && (
+            <section className={styles.tocCard} aria-label="สารบัญหนังสือ">
+              <div className={styles.tocHead}>
+                <h2 className={styles.tocTitle}>
+                  <ListTree size={16} /> สารบัญ / หัวข้อในเล่ม
+                </h2>
+                <span className={styles.tocCount}>{tocEntries.length} หัวข้อ</span>
+              </div>
+              <ul className={styles.tocList}>
+                {tocEntries.map((entry, idx) => (
+                  <li key={`${idx}-${entry.title}`}>
+                    {entry.page && !locked ? (
+                      <Link
+                        href={`/book/${lang}/${id}/read?page=${entry.page}`}
+                        className={styles.tocRow}
+                      >
+                        <span dir="auto">{entry.title}</span>
+                        <span className={styles.tocPage}>หน้า {entry.page}</span>
+                      </Link>
+                    ) : (
+                      <div className={styles.tocRow}>
+                        <span dir="auto">{entry.title}</span>
+                        {entry.page && <span className={styles.tocPage}>หน้า {entry.page}</span>}
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           {seriesBooks.length > 1 && (() => {

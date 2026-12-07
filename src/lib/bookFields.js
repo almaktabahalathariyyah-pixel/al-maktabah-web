@@ -20,16 +20,20 @@ import { asList } from './people';
  * with two authors, or a translator and a reviser.
  */
 export const DEFAULT_FIELDS = [
-  { key: 'title',      label: 'ชื่อหนังสือ',   type: 'text',     form: true, filter: false, locked: true },
-  { key: 'author',     label: 'ผู้แต่ง',        type: 'multi',    form: true, filter: true,  locked: true },
-  { key: 'category',   label: 'หมวดหมู่',      type: 'select',   form: true, filter: true,  locked: true },
-  { key: 'type',       label: 'ประเภท',        type: 'select',   form: true, filter: true },
-  { key: 'translator', label: 'ผู้แปล',         type: 'multi',    form: true, filter: true },
-  { key: 'publisher',  label: 'สำนักพิมพ์',    type: 'select',   form: true, filter: true },
-  { key: 'year',       label: 'ปีพิมพ์',        type: 'select',   form: true, filter: true },
-  { key: 'pages',      label: 'จำนวนหน้า',     type: 'number',   form: true, filter: false },
-  { key: 'language',   label: 'ภาษา',          type: 'select',   form: true, filter: true },
-  { key: 'description',label: 'คำอธิบาย',      type: 'textarea', form: true, filter: false },
+  { key: 'title',       label: 'ชื่อหนังสือ',       type: 'text',     form: true, filter: false, locked: true },
+  { key: 'teaser',      label: 'คำโปรยชวนอ่าน',     type: 'text',     form: true, filter: false },
+  { key: 'description', label: 'คำอธิบายหนังสือ',   type: 'textarea', form: true, filter: false },
+  { key: 'topics',      label: 'หัวข้อสำคัญ / แท็ก', type: 'multi',    form: true, filter: true },
+  { key: 'level',       label: 'ระดับผู้อ่าน',      type: 'select',   form: true, filter: true },
+  { key: 'toc',         label: 'สารบัญ (บท | หน้า)', type: 'textarea', form: true, filter: false },
+  { key: 'author',      label: 'ผู้แต่ง',           type: 'multi',    form: true, filter: true,  locked: true },
+  { key: 'category',    label: 'หมวดหมู่',          type: 'select',   form: true, filter: true,  locked: true },
+  { key: 'type',        label: 'ประเภท',            type: 'select',   form: true, filter: true },
+  { key: 'translator',  label: 'ผู้แปล',            type: 'multi',    form: true, filter: true },
+  { key: 'publisher',   label: 'สำนักพิมพ์',        type: 'select',   form: true, filter: true },
+  { key: 'year',        label: 'ปีพิมพ์',           type: 'select',   form: true, filter: true },
+  { key: 'pages',       label: 'จำนวนหน้า',         type: 'number',   form: true, filter: false },
+  { key: 'language',    label: 'ภาษา',              type: 'select',   form: true, filter: true },
 ];
 
 const CONFIG_REF = () => doc(db, 'config', 'bookFields');
@@ -43,7 +47,10 @@ const CONFIG_REF = () => doc(db, 'config', 'bookFields');
  * Setting either back to 'select' in the Fields panel sticks — the promotion
  * only fires on the type it replaced.
  */
-const PROMOTE_TO_MULTI = new Set(['author', 'translator']);
+const PROMOTE_TO_MULTI = new Set(['author', 'translator', 'topics']);
+
+/** New built-in preview/search fields that should appear on older saved schemas. */
+const AUTO_ADD_KEYS = ['teaser', 'topics', 'level', 'toc'];
 
 /** One document read. Returns defaults when nothing is configured yet. */
 export async function loadBookFields() {
@@ -51,11 +58,19 @@ export async function loadBookFields() {
     const snap = await getDoc(CONFIG_REF());
     const fields = snap.exists() ? snap.data()?.fields : null;
     if (Array.isArray(fields) && fields.length) {
-      return fields.map((field) => (
+      const upgraded = fields.map((field) => (
         PROMOTE_TO_MULTI.has(field.key) && field.type === 'select'
           ? { ...field, type: 'multi' }
           : field
       ));
+      const existingKeys = new Set(upgraded.map((f) => f.key));
+      for (const key of AUTO_ADD_KEYS) {
+        if (!existingKeys.has(key)) {
+          const def = DEFAULT_FIELDS.find((f) => f.key === key);
+          if (def) upgraded.push(def);
+        }
+      }
+      return upgraded;
     }
   } catch (error) {
     console.error('Failed to load field config, using defaults:', error);

@@ -61,7 +61,21 @@ const ALIAS_GROUPS = [
   ['sufi', 'sufism', 'ซูฟี', 'ศูฟี'],
   ['ramadan', 'ramadhan', 'รอมฎอน', 'เราะมะฎอน', 'ร่อมะฎอน'],
   ['hijab', 'ฮิญาบ', 'หิญาบ'],
-  ['dua', 'duaa', 'ดุอาอ์', 'ดุอาอฺ', 'ดุอา'],
+  ['dua', 'duaa', 'ดุอาอ์', 'ดุอาอฺ', 'ดุอา', 'ขอพร'],
+  ['salah', 'salat', 'prayer', 'ละหมาด', 'ศอลาต', 'นมาซ'],
+  ['fasting', 'sawm', 'siyam', 'ถือศีลอด', 'ศีลอด', 'ซิยาม', 'บวช'],
+  ['zakat', 'zakah', 'ซะกาต', 'ซะกาด', 'ซะกาฮ'],
+  ['hajj', 'umrah', 'ฮัจญ์', 'ฮัจญ', 'อุมเราะฮ์', 'อุมเราะฮ'],
+  ['nikah', 'marriage', 'family', 'นิกาห', 'แต่งงาน', 'สมรส', 'ครอบครัว', 'สามี', 'ภรรยา'],
+  ['parenting', 'children', 'เลี้ยงลูก', 'อบรมลูก', 'บุตร', 'พ่อแม่'],
+  ['akhlaq', 'adab', 'manners', 'มารยาท', 'อัคลาก', 'อะดับ', 'จริยธรรม'],
+  ['tawbah', 'repentance', 'เตาบะฮ์', 'เตาบะฮ', 'กลับตัว', 'ขออภัยโทษ'],
+  ['akhirah', 'hereafter', 'อาคิเราะฮ์', 'อาคิเราะฮ', 'วันกิยามะฮ', 'กิยามะฮ', 'กุโบร์', 'สวรรค์', 'นรก'],
+  ['riba', 'interest', 'ริบา', 'ดอกเบี้ย'],
+  ['quran', 'quraan', 'กุรอาน', 'อัลกุรอาน', 'กรุอาน'],
+  ['dhikr', 'zikr', 'ซิกรุลลอฮ', 'ซิกร', 'รำลึกถึงอัลลอฮ', 'อัซการ'],
+  ['bidah', 'bida', 'บิดอะฮ์', 'บิดอะฮ', 'อุตริกรรม'],
+  ['shirk', 'ชิริก', 'ชิรก', 'ตั้งภาคี'],
 ];
 
 const NORM_GROUPS = ALIAS_GROUPS.map((g) => g.map(normalizeSearch).filter(Boolean));
@@ -106,4 +120,99 @@ export function matchesSearch(rawHaystack, queryText) {
 /** Single-value match helper for autocomplete suggestions. */
 export function matchesSuggestion(value, queryText) {
   return matchesSearch(value, queryText);
+}
+
+/**
+ * Deep relevance scorer across metadata, topics, teaser, description, and TOC.
+ *
+ * Returns `null` when the book does not match `queryText`, or an object:
+ *   { score, matchBadge }
+ * where `matchBadge` explains a non-obvious content match (e.g. a matching TOC
+ * chapter with page number, or a matching topic tag) so readers immediately
+ * see *which* book covers the subject they searched for.
+ */
+export function scoreBookMatch(book, queryText, tocEntries = []) {
+  const normQuery = normalizeSearch(queryText);
+  if (!normQuery) return { score: 0, matchBadge: null };
+
+  const title = String(book.title ?? '');
+  const people = [
+    ...(Array.isArray(book.author) ? book.author : [book.author]),
+    ...(Array.isArray(book.translator) ? book.translator : [book.translator]),
+    book.publisher,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const taxonomy = [book.category, book.type, book.year, book.level]
+    .filter(Boolean)
+    .join(' ');
+  const topicsList = Array.isArray(book.topics)
+    ? book.topics
+    : book.topics
+      ? [String(book.topics)]
+      : [];
+  const topicsText = topicsList.join(' ');
+  const teaser = String(book.teaser ?? '');
+  const description = String(book.description ?? '');
+  const tocText = String(book.toc ?? '');
+
+  // Full combined haystack ensures multi-word queries spanning two fields
+  // (e.g. "เตาฮีด อุษัยมีน" or "ละหมาด มือใหม่") still match reliably.
+  const combined = `${title} ${people} ${taxonomy} ${topicsText} ${teaser} ${description} ${tocText}`;
+  if (!matchesSearch(combined, queryText)) return null;
+
+  let score = 10;
+  let matchBadge = null;
+
+  const titleMatch = matchesSearch(title, queryText);
+  if (titleMatch) score += 100;
+
+  if (people && matchesSearch(people, queryText)) score += 65;
+  if (taxonomy && matchesSearch(taxonomy, queryText)) score += 45;
+
+  // Check matching topic tags
+  const matchedTopic = topicsList.find((t) => matchesSearch(t, queryText));
+  if (matchedTopic) {
+    score += 75;
+    if (!titleMatch) {
+      matchBadge = { kind: 'topic', label: `หัวข้อ: ${matchedTopic}` };
+    }
+  } else if (topicsText && matchesSearch(topicsText, queryText)) {
+    score += 55;
+  }
+
+  // Check matching TOC chapter (gives exact chapter + page hint!)
+  if (tocEntries.length > 0) {
+    const matchedChapter = tocEntries.find((entry) => matchesSearch(entry.title, queryText));
+    if (matchedChapter) {
+      score += 70;
+      if (!titleMatch) {
+        matchBadge = {
+          kind: 'toc',
+          label: matchedChapter.page
+            ? `สารบัญ: ${matchedChapter.title} (หน้า ${matchedChapter.page})`
+            : `สารบัญ: ${matchedChapter.title}`,
+          page: matchedChapter.page || null,
+        };
+      }
+    }
+  } else if (tocText && matchesSearch(tocText, queryText)) {
+    score += 50;
+  }
+
+  if (teaser && matchesSearch(teaser, queryText)) {
+    score += 40;
+    if (!titleMatch && !matchBadge) {
+      matchBadge = { kind: 'preview', label: 'พบในคำโปรยหนังสือ' };
+    }
+  }
+
+  if (description && matchesSearch(description, queryText)) {
+    score += 30;
+    if (!titleMatch && !matchBadge) {
+      matchBadge = { kind: 'preview', label: 'พบในคำอธิบายเนื้อหา' };
+    }
+  }
+
+  return { score, matchBadge };
 }

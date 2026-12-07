@@ -27,7 +27,7 @@ import { readCatalogRev } from './catalogRev';
  * a browser spends on it and let the two drift apart on the next change to
  * the shape.
  */
-export const CACHE_VERSION = 3;
+export const CACHE_VERSION = 4;
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 const cacheKey = (scope) => `al-maktabah:books:${scope}:v${CACHE_VERSION}`;
@@ -38,14 +38,20 @@ const memoryCache = new Map();
 
 /**
  * Strips bulky fields that are never needed on the homepage shelf or admin
- * dropdowns (such as long descriptions or OCR dumps) so 2,000+ books fit
- * comfortably inside the ~5MB localStorage budget without silently evicting.
+ * dropdowns (such as full OCR dumps) while keeping compact preview & topic/TOC
+ * snippets so deep topic search works client-side with zero extra Firestore
+ * reads and 2,000+ books still fit comfortably inside localStorage.
  * Detail pages and the PDF reader always fetch the full document by ID.
  */
 function slimBook(book) {
   const {
     id,
     title,
+    teaser,
+    description,
+    topics,
+    level,
+    toc,
     author,
     translator,
     publisher,
@@ -62,6 +68,12 @@ function slimBook(book) {
     downloadCount,
   } = book;
   const out = { id, title, createdAt };
+  if (teaser) out.teaser = String(teaser).slice(0, 220);
+  if (description) out.description = String(description).slice(0, 360);
+  if (Array.isArray(topics) && topics.length) out.topics = topics.slice(0, 12);
+  else if (typeof topics === 'string' && topics.trim()) out.topics = [topics.trim()];
+  if (level) out.level = level;
+  if (toc) out.toc = String(toc).slice(0, 700);
   if (author) out.author = author;
   if (translator) out.translator = translator;
   if (publisher) out.publisher = publisher;

@@ -14,11 +14,16 @@ export default function PdfReaderPage({ params }) {
   const [frameLoading, setFrameLoading] = useState(true);
   const [token, setToken] = useState('');
   const [tokenError, setTokenError] = useState('');
-  const [startPage, setStartPage] = useState(() => getReadingProgress(id)?.page || 1);
-  const [pageInput, setPageInput] = useState(() => {
-    const p = getReadingProgress(id)?.page;
-    return p ? String(p) : '';
-  });
+  const initialPage = (() => {
+    if (typeof window !== 'undefined') {
+      const q = Number(new URLSearchParams(window.location.search).get('page'));
+      if (Number.isInteger(q) && q >= 1) return q;
+    }
+    return getReadingProgress(id)?.page || 1;
+  })();
+
+  const [startPage, setStartPage] = useState(initialPage);
+  const [pageInput, setPageInput] = useState(initialPage > 1 ? String(initialPage) : '');
   const [bookmarkSaved, setBookmarkSaved] = useState(false);
 
   // Being signed out is not a failure to report, it is a fact about the

@@ -13,6 +13,7 @@ import {
   Compass,
   Contact,
   SlidersHorizontal,
+  Sparkles,
   Menu,
   X,
   PanelLeftClose,
@@ -26,6 +27,7 @@ import styles from './AdminShell.module.css';
 
 const ADMIN_NAV = [
   { label: 'คลังหนังสือ', href: '/admin', icon: LayoutGrid },
+  { label: 'AI เติมคำอธิบาย', href: '/admin/ai-enrich', icon: Sparkles },
   { label: 'ตรวจรายการซ้ำ', href: '/admin/duplicates', icon: CopyCheck },
   { label: 'แหล่งหนังสืออื่นๆ', href: '/admin/sources', icon: Compass },
   { label: 'สถิติและสุขภาพคลัง', href: '/admin/stats', icon: BarChart3 },

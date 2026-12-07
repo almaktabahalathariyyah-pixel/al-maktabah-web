@@ -5,9 +5,10 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Search, Filter, X, User, Book, ArrowLeftRight, Building, Tag, FolderTree,
-  ChevronLeft, ChevronRight, Dices, Layers,
+  ChevronLeft, ChevronRight, Dices, Layers, Sparkles,
 } from 'lucide-react';
 import BookCover from '@/components/BookCover';
+import AiLibrarian from '@/components/AiLibrarian';
 import { useAuth } from '@/context/AuthContext';
 import { collection, getDocs, query, orderBy, where, limit, startAfter } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
@@ -17,7 +18,8 @@ import { getLangPath } from '@/lib/langPath';
 import AuthorSidebar from '@/components/AuthorSidebar';
 import BackToTop from '@/components/BackToTop';
 import { asList, joinPeople, hasPerson, hasBookName, BOOK_NAME_ROLES } from '@/lib/people';
-import { matchesSearch, matchesSuggestion } from '@/lib/searchMatch';
+import { matchesSuggestion, scoreBookMatch } from '@/lib/searchMatch';
+import { parseToc } from '@/lib/bookToc';
 import { groupBooksIntoAlbums } from '@/lib/series';
 import { useBodyScrollLock } from '@/lib/bodyScrollLock';
 import { useCountUp } from '@/lib/useCountUp';
@@ -48,6 +50,7 @@ const FILTER_LABELS = {
  */
 const SUGGESTION_GROUPS = [
   { key: 'title', label: 'ชื่อเรื่อง', icon: Book },
+  { key: 'topics', label: 'หัวข้อในหนังสือ', icon: Tag },
   { key: 'author', label: 'ผู้แต่ง', icon: User },
   { key: 'translator', label: 'ผู้แปล', icon: ArrowLeftRight },
   { key: 'publisher', label: 'สำนักพิมพ์', icon: Building },
@@ -104,7 +107,7 @@ function readUrlState() {
   return { q: params.get('q') || '', filters, page, sort };
 }
 
-function BookCard({ book }) {
+function BookCard({ book, matchBadge = null }) {
   return (
     <Link
       href={`/book/${getLangPath(book.language)}/${book.id}`}
@@ -112,6 +115,7 @@ function BookCard({ book }) {
     >
       <div className={styles.coverWrap}>
         <BookCover src={book.coverUrl} title={book.title} author={book.author} />
+        {book.level && <span className={styles.levelPill}>{book.level}</span>}
       </div>
       <div className={styles.meta}>
         <h3 className={styles.bookTitle} dir="auto">{book.title}</h3>
@@ -120,6 +124,13 @@ function BookCard({ book }) {
             <User size={12} className={styles.authorIcon} /> {joinPeople(book.author)}
           </p>
         )}
+        {matchBadge ? (
+          <p className={styles.matchBadge} dir="auto" title={matchBadge.label}>
+            {matchBadge.label}
+          </p>
+        ) : book.teaser ? (
+          <p className={styles.cardTeaser} dir="auto">{book.teaser}</p>
+        ) : null}
       </div>
     </Link>
   );
@@ -227,6 +238,7 @@ export default function Home() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
+  const [showAiLibrarian, setShowAiLibrarian] = useState(false);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [highlight, setHighlight] = useState(-1);
   const [page, setPage] = useState(1);
@@ -442,70 +454,53 @@ export default function Home() {
 
   const deferredQuery = useDeferredValue(queryText);
 
-  const results = useMemo(() => {
-    // Every word has to appear, but not in the order or the spacing they were
-    // typed in. One substring match over the raw fields failed three ordinary
-    // searches: the shelf holds five titles with a double space inside them,
-    // so "สามด่าน กับการปกป้อง" typed normally matched nothing; naming a book
-    // and its author together — either way round — matched nothing, since no
-    // single run of characters contains both; and "บทความ" or "เตาฮีด" found
-    // only the books wearing the word in their title, not the 37 and 8 that
-    // are actually filed under it.
-    const terms = deferredQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const { results, matchBadges } = useMemo(() => {
+    const hasQuery = deferredQuery.trim() !== '';
+    const badges = new Map();
+    const scored = [];
 
-    const filtered = visibleBooks.filter((book) => {
+    for (const book of visibleBooks) {
+      let passFilters = true;
       for (const [key, value] of Object.entries(filters)) {
         if (!value) continue;
         if (key === 'person') {
-          if (!hasBookName(book, value)) return false;
+          if (!hasBookName(book, value)) { passFilters = false; break; }
           continue;
         }
         // String conversion matters for year, which may be stored as a number.
-        if (String(book[key] ?? '').trim() !== value) return false;
+        if (String(book[key] ?? '').trim() !== value) { passFilters = false; break; }
       }
-      if (!terms.length) return true;
+      if (!passFilters) continue;
 
-      // Category, type and year join the haystack because they are what a
-      // reader browsing by subject actually types. Description stays out: only
-      // 17 of the 374 carry one, but those run to 595 characters on average,
-      // so including it would rank a paragraph that merely mentions a word
-      // alongside a title that is about it — while 95% of the shelf, having no
-      // description at all, could never match that way.
-      const haystack = [
-        book.title,
-        joinPeople(book.author, ' '),
-        joinPeople(book.translator, ' '),
-        book.publisher,
-        book.category,
-        book.type,
-        book.year,
-      ]
-        .map((field) => String(field ?? ''))
-        .join(' ');
+      if (!hasQuery) {
+        scored.push({ book, score: 0 });
+        continue;
+      }
 
-      return matchesSearch(haystack, deferredQuery);
-    });
+      const tocEntries = book.toc ? parseToc(book.toc) : [];
+      const match = scoreBookMatch(book, deferredQuery, tocEntries);
+      if (!match) continue;
 
-    // localeCompare with 'th', so ก sorts before ข and a Latin title lands
-    // sensibly among them — the same collation the name lists use. Sorting a
-    // shelf of 432 by date is fine for "what's new" and useless for "find the
-    // one I half-remember the name of".
+      if (match.matchBadge) badges.set(book.id, match.matchBadge);
+      scored.push({ book, score: match.score });
+    }
+
     if (sortOrder === 'title') {
-      return [...filtered].sort((a, b) =>
-        String(a.title ?? '').localeCompare(String(b.title ?? ''), 'th')
+      scored.sort((a, b) =>
+        String(a.book.title ?? '').localeCompare(String(b.book.title ?? ''), 'th')
       );
-    }
-    if (sortOrder === 'title-desc') {
-      return [...filtered].sort((a, b) =>
-        String(b.title ?? '').localeCompare(String(a.title ?? ''), 'th')
+    } else if (sortOrder === 'title-desc') {
+      scored.sort((a, b) =>
+        String(b.book.title ?? '').localeCompare(String(a.book.title ?? ''), 'th')
       );
+    } else if (sortOrder === 'asc') {
+      scored.reverse();
+    } else if (hasQuery) {
+      // Relevance-first when actively searching, preserving newest-first ties.
+      scored.sort((a, b) => b.score - a.score);
     }
-    // `filtered` is already newest-first from the fetch. reverse() mutates,
-    // which is safe only because filter() handed us a fresh array.
-    if (sortOrder === 'asc') {
-      return filtered.reverse();
-    }
-    return filtered;
+
+    return { results: scored.map((s) => s.book), matchBadges: badges };
   }, [visibleBooks, filters, deferredQuery, sortOrder]);
 
   /**
@@ -541,9 +536,9 @@ export default function Home() {
     const q = queryText.trim().toLowerCase();
     if (!q) return [];
 
-    const buckets = { author: [], translator: [], publisher: [], category: [], type: [], title: [] };
-    const seen = { author: new Set(), translator: new Set(), publisher: new Set(), category: new Set(), type: new Set(), title: new Set() };
-    const caps = { title: 3, author: 3, translator: 3, publisher: 2, category: 2, type: 2 };
+    const buckets = { topics: [], author: [], translator: [], publisher: [], category: [], type: [], title: [] };
+    const seen = { topics: new Set(), author: new Set(), translator: new Set(), publisher: new Set(), category: new Set(), type: new Set(), title: new Set() };
+    const caps = { title: 3, topics: 4, author: 3, translator: 3, publisher: 2, category: 2, type: 2 };
 
     for (const book of visibleBooks) {
       for (const key of Object.keys(buckets)) {
@@ -650,7 +645,7 @@ export default function Home() {
   };
 
   const applySuggestion = (item) => {
-    if (item.key === 'title') setQueryText(item.value);
+    if (item.key === 'title' || item.key === 'topics') setQueryText(item.value);
     else {
       setFilter(item.key, item.value);
       setQueryText('');
@@ -748,7 +743,7 @@ export default function Home() {
               aria-controls="search-suggestions"
               aria-label="ค้นหาหนังสือ"
               autoComplete="off"
-              placeholder="ค้นหาชื่อเรื่อง ผู้แต่ง หมวดหมู่…"
+              placeholder="ค้นหาชื่อเรื่อง ผู้แต่ง หัวข้อ หรือเรื่องที่อยากรู้…"
               value={queryText}
               onChange={(e) => {
                 setQueryText(e.target.value);
@@ -808,6 +803,16 @@ export default function Home() {
               </div>
             )}
           </div>
+
+          <button
+            className={`btn ${showAiLibrarian ? 'btn-solid' : ''}`}
+            onClick={() => setShowAiLibrarian((v) => !v)}
+            aria-expanded={showAiLibrarian}
+            title="ถาม AI บรรณารักษ์แนะนำหนังสือ"
+          >
+            <Sparkles size={15} />
+            <span className={styles.hideMobile}>ถาม AI</span>
+          </button>
 
           <button
             className={`btn ${showFilters ? 'btn-solid' : ''}`}
@@ -980,6 +985,13 @@ export default function Home() {
         </div>
       </div>
 
+      {showAiLibrarian && (
+        <AiLibrarian
+          books={visibleBooks}
+          onClose={() => setShowAiLibrarian(false)}
+        />
+      )}
+
       <div className={styles.layout}>
         <AuthorSidebar
           authors={authors}
@@ -1038,7 +1050,7 @@ export default function Home() {
                       entry.kind === 'album' ? (
                         <AlbumCard key={entry.id} album={entry} onOpen={setActiveAlbum} />
                       ) : (
-                        <BookCard key={entry.id} book={entry.book} />
+                        <BookCard key={entry.id} book={entry.book} matchBadge={matchBadges.get(entry.book.id) || null} />
                       )
                     )}
                   </div>
@@ -1052,7 +1064,7 @@ export default function Home() {
                   entry.kind === 'album' ? (
                     <AlbumCard key={entry.id} album={entry} onOpen={setActiveAlbum} />
                   ) : (
-                    <BookCard key={entry.id} book={entry.book} />
+                    <BookCard key={entry.id} book={entry.book} matchBadge={matchBadges.get(entry.book.id) || null} />
                   )
                 )}
               </section>

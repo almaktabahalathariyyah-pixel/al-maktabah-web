@@ -83,6 +83,8 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
   // owner touches that field.
   const [autoFilled, setAutoFilled] = useState(new Set());
   const [analyzing, setAnalyzing] = useState(false);
+  const [generatingAi, setGeneratingAi] = useState(false);
+  const pdfSampleTextRef = useRef('');
   // "ดึงข้อมูลจากลิงก์" — a separate spinner from `analyzing` because this one
   // downloads the whole PDF first, which for a large book takes real time.
   const [fetchingFromDrive, setFetchingFromDrive] = useState(false);
@@ -357,6 +359,7 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
     setAnalyzing(true);
     try {
       const info = await extractPdfInfo(file);
+      if (info.sampleText) pdfSampleTextRef.current = info.sampleText;
 
       const current = valuesRef.current;
       const next = { ...current };
@@ -366,6 +369,7 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
       if (info.translator && asList(current.translator).length === 0) { next.translator = [info.translator]; filled.push('translator'); }
       if (info.year && !current.year) { next.year = info.year; filled.push('year'); }
       if (info.language && !current.language) { next.language = info.language; filled.push('language'); }
+      if (info.toc && !current.toc) { next.toc = info.toc; filled.push('toc'); }
 
       if (filled.length > 0) {
         setValues(next);
@@ -374,6 +378,65 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
       }
     } finally {
       setAnalyzing(false);
+    }
+  };
+
+  const generateAiPreview = async () => {
+    const current = valuesRef.current;
+    if (!String(current.title ?? '').trim()) {
+      toast.error('กรุณากรอกชื่อหนังสือก่อนให้ AI ช่วยเขียนคำพรีวิว');
+      return;
+    }
+    if (!user) {
+      toast.error('กรุณาเข้าสู่ระบบก่อนใช้งาน');
+      return;
+    }
+    setGeneratingAi(true);
+    try {
+      const idToken = await user.getIdToken();
+      const res = await fetch('/api/ai/book-preview', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          title: current.title,
+          author: current.author,
+          category: current.category,
+          type: current.type,
+          language: current.language,
+          sampleText: pdfSampleTextRef.current,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data?.error || 'สร้างคำพรีวิวด้วย AI ไม่สำเร็จ');
+        return;
+      }
+
+      const next = { ...valuesRef.current };
+      const filled = [];
+      if (data.teaser && !next.teaser) { next.teaser = data.teaser; filled.push('teaser'); }
+      if (data.description && !next.description) { next.description = data.description; filled.push('description'); }
+      if (Array.isArray(data.topics) && data.topics.length && asList(next.topics).length === 0) {
+        next.topics = data.topics;
+        filled.push('topics');
+      }
+      if (data.level && !next.level) { next.level = data.level; filled.push('level'); }
+      if (data.toc && !next.toc) { next.toc = data.toc; filled.push('toc'); }
+
+      if (filled.length > 0) {
+        setValues(next);
+        setAutoFilled((prev) => new Set([...prev, ...filled]));
+        toast.success('AI ร่างคำโปรยและหัวข้อให้เรียบร้อยแล้ว — กรุณาตรวจสอบก่อนบันทึก');
+      } else {
+        toast.info('ช่องคำโปรยและหัวข้อมีข้อมูลครบอยู่แล้ว (ลองลบช่องที่ต้องการให้ AI เขียนใหม่)');
+      }
+    } catch {
+      toast.error('เชื่อมต่อระบบ AI ไม่สำเร็จ กรุณาลองใหม่');
+    } finally {
+      setGeneratingAi(false);
     }
   };
 
@@ -735,16 +798,28 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
         )}
       </span>
       {field.type === 'textarea' ? (
-        <textarea rows={4} className={styles.input} value={values[field.key] || ''} onChange={(e) => set(field.key, e.target.value)} />
+        <textarea
+          rows={field.key === 'toc' ? 5 : 4}
+          className={styles.input}
+          placeholder={
+            field.key === 'toc'
+              ? 'ใส่สารบัญบรรทัดละ 1 หัวข้อ เช่น\nบทที่ 1: ความหมายของเตาฮีด | 12\nบทที่ 2: เงื่อนไขของกะลิมะฮ์ | 28'
+              : field.key === 'description'
+                ? 'อธิบายเนื้อหาของหนังสือเล่มนี้ ว่าพูดถึงเรื่องอะไร เหมาะกับผู้อ่านกลุ่มไหน...'
+                : undefined
+          }
+          value={values[field.key] || ''}
+          onChange={(e) => set(field.key, e.target.value)}
+        />
       ) : field.type === 'bool' ? (
         <select className={styles.input} value={values[field.key] ?? 'false'} onChange={(e) => set(field.key, e.target.value === 'true')}>
           <option value="false">ไม่ใช่</option>
           <option value="true">ใช่</option>
         </select>
       ) : field.type === 'multi' ? (
-        /* Several people on one book. Stored as an array, and read back
+        /* Several people or topics on one book. Stored as an array, and read back
            through asList so a book still holding a single string opens with
-           that name already in place. */
+           that value already in place. */
         <CreatableSelect
           isMulti
           isClearable
@@ -752,16 +827,24 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
           options={options[field.key] || []}
           value={asList(values[field.key]).map((v) => ({ value: v, label: v }))}
           onChange={(selected) => set(field.key, (selected || []).map((s) => s.value))}
-          placeholder="ค้นหาหรือเพิ่มใหม่ เลือกได้หลายคน..."
+          placeholder={field.key === 'topics' ? 'เช่น การละหมาด, ครอบครัว, มารยาท (พิมพ์แล้วกด Enter)...' : 'ค้นหาหรือเพิ่มใหม่ เลือกได้หลายคน...'}
           formatCreateLabel={(inputValue) => `เพิ่ม "${inputValue}"`}
-          noOptionsMessage={() => 'พิมพ์เพื่อเพิ่มชื่อใหม่'}
+          noOptionsMessage={() => field.key === 'topics' ? 'พิมพ์หัวข้อใหม่แล้วกด Enter' : 'พิมพ์เพื่อเพิ่มชื่อใหม่'}
           classNamePrefix="react-select"
         />
       ) : field.type === 'select' ? (
         <CreatableSelect
           isClearable
           styles={selectStyles}
-          options={options[field.key] || []}
+          options={
+            field.key === 'level' && !(options[field.key]?.length)
+              ? [
+                  { value: 'เริ่มต้น', label: 'เริ่มต้น' },
+                  { value: 'ทั่วไป', label: 'ทั่วไป' },
+                  { value: 'เจาะลึก', label: 'เจาะลึก' },
+                ]
+              : options[field.key] || []
+          }
           value={values[field.key] ? { value: values[field.key], label: values[field.key] } : null}
           onChange={(selected) => set(field.key, selected ? selected.value : '')}
           // A ปีพิมพ์ typed as พ.ศ. (e.g. 2568) is not among the ค.ศ. year
@@ -772,12 +855,18 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
             if (ce !== inputValue) toast.info(`แปลง พ.ศ. ${inputValue} เป็น ค.ศ. ${ce} ให้แล้ว`);
             set(field.key, ce);
           } : undefined}
-          placeholder="ค้นหาหรือเพิ่มใหม่..."
+          placeholder={field.key === 'level' ? 'เลือก เช่น เริ่มต้น / ทั่วไป / เจาะลึก' : 'ค้นหาหรือเพิ่มใหม่...'}
           formatCreateLabel={(inputValue) => `เพิ่ม "${inputValue}"`}
           classNamePrefix="react-select"
         />
       ) : (
-        <input type={field.type === 'number' ? 'number' : 'text'} className={styles.input} value={values[field.key] || ''} onChange={(e) => set(field.key, e.target.value)} />
+        <input
+          type={field.type === 'number' ? 'number' : 'text'}
+          className={styles.input}
+          placeholder={field.key === 'teaser' ? 'คำโปรยสั้นๆ 1–2 ประโยค ชวนคนเปิดอ่านเล่มนี้...' : undefined}
+          value={values[field.key] || ''}
+          onChange={(e) => set(field.key, e.target.value)}
+        />
       )}
     </label>
   );
@@ -801,11 +890,25 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
           ) : (
             <form className={styles.formLayout} onSubmit={submit} onKeyDown={handleKeyDown}>
 
-              {/* 1. ข้อมูลทั่วไป */}
+              {/* 1. ข้อมูลทั่วไป & คำพรีวิวชวนอ่าน */}
               <fieldset className={styles.block}>
-                <legend className={styles.blockTitle}>ข้อมูลทั่วไป</legend>
+                <legend className={styles.blockTitle}>ข้อมูลทั่วไป & คำพรีวิวชวนอ่าน</legend>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '0.65rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={generateAiPreview}
+                    disabled={generatingAi || !String(values.title ?? '').trim()}
+                  >
+                    {generatingAi ? (
+                      <><Loader2 size={14} className={styles.spin} /> AI กำลังร่างคำโปรย…</>
+                    ) : (
+                      <><Sparkles size={14} /> AI ช่วยเขียนคำโปรย & หัวข้อ</>
+                    )}
+                  </button>
+                </div>
                 <div className={styles.fieldGrid}>
-                  {fields.filter(f => f.key === 'title' || f.key === 'description').map(renderField)}
+                  {fields.filter(f => f.key === 'title' || f.key === 'teaser' || f.key === 'description').map(renderField)}
                 </div>
               </fieldset>
 
@@ -1092,7 +1195,7 @@ export default function BookFormPanel({ isOpen, onClose, bookId = null, onSaved 
                   <ChevronDown size={16} className={styles.chevron} />
                 </summary>
                 <div className={styles.fieldGrid} style={{ marginTop: '1rem' }}>
-                  {fields.filter(f => f.key !== 'title' && f.key !== 'description').map(renderField)}
+                  {fields.filter(f => f.key !== 'title' && f.key !== 'teaser' && f.key !== 'description').map(renderField)}
                 </div>
               </details>
 

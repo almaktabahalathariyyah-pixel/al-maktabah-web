@@ -12,6 +12,7 @@ import { useBodyScrollLock } from '@/lib/bodyScrollLock';
 
 const NAV = [
   { label: 'หน้าหลัก', href: '/' },
+  { label: 'ฟังบทความ', href: '/listen' },
   { label: 'แผ่นพับดะอ์วะฮ์', href: '/pamphlets' },
   { label: 'แหล่งหนังสืออื่นๆ', href: '/sources' },
   { label: 'เกี่ยวกับ', href: '/about' },
