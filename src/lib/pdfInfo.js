@@ -330,7 +330,6 @@ export async function extractPdfInfo(file) {
     if (result.translator && !looksLikeName(result.translator)) result.translator = '';
     result.year = extractYear(text);
     result.language = detectLanguage(text);
-    result.toc = await extractOutlineToc(doc);
     result.sampleText = text.slice(0, 4500).trim();
   } catch (err) {
     console.warn('Could not read info from', file.name, err?.message || err);

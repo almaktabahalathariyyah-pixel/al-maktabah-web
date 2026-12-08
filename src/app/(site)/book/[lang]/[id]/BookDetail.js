@@ -50,6 +50,7 @@ export default function BookDetail({ lang, id }) {
   // Shows for a moment after the link is copied. A share that gives no sign it
   // happened gets pressed three times.
   const [copied, setCopied] = useState(false);
+  const [tocExpanded, setTocExpanded] = useState(false);
 
   const previewReader = useNeuralReader({ initialVoice: 'auto-male', initialRate: 1.0 });
 
@@ -582,36 +583,51 @@ export default function BookDetail({ lang, id }) {
             </dl>
           )}
 
-          {tocEntries.length > 0 && (
-            <section className={styles.tocCard} aria-label="สารบัญหนังสือ">
-              <div className={styles.tocHead}>
-                <h2 className={styles.tocTitle}>
-                  <ListTree size={16} /> สารบัญ / หัวข้อในเล่ม
-                </h2>
-                <span className={styles.tocCount}>{tocEntries.length} หัวข้อ</span>
-              </div>
-              <ul className={styles.tocList}>
-                {tocEntries.map((entry, idx) => (
-                  <li key={`${idx}-${entry.title}`}>
-                    {entry.page && !locked ? (
-                      <Link
-                        href={`/book/${lang}/${id}/read?page=${entry.page}`}
-                        className={styles.tocRow}
-                      >
-                        <span dir="auto">{entry.title}</span>
-                        <span className={styles.tocPage}>หน้า {entry.page}</span>
-                      </Link>
-                    ) : (
-                      <div className={styles.tocRow}>
-                        <span dir="auto">{entry.title}</span>
-                        {entry.page && <span className={styles.tocPage}>หน้า {entry.page}</span>}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
+          {tocEntries.length > 0 && (() => {
+            const visibleToc = tocExpanded ? tocEntries : tocEntries.slice(0, 8);
+            const hasMore = tocEntries.length > 8;
+            return (
+              <section className={styles.tocCard} aria-label="สารบัญหนังสือ">
+                <div className={styles.tocHead}>
+                  <h2 className={styles.tocTitle}>
+                    <ListTree size={16} /> สารบัญ / หัวข้อในเล่ม
+                  </h2>
+                  <span className={styles.tocCount}>{tocEntries.length} หัวข้อ</span>
+                </div>
+                <ol className={styles.tocList}>
+                  {visibleToc.map((entry, idx) => (
+                    <li key={`${idx}-${entry.title}`} className={styles.tocItem}>
+                      {entry.page && !locked ? (
+                        <Link
+                          href={`/book/${lang}/${id}/read?page=${entry.page}`}
+                          className={styles.tocRow}
+                        >
+                          <span className={styles.tocChapter} dir="auto">{entry.title}</span>
+                          <span className={styles.tocPage}>หน้า {entry.page}</span>
+                        </Link>
+                      ) : (
+                        <div className={styles.tocRow}>
+                          <span className={styles.tocChapter} dir="auto">{entry.title}</span>
+                          {entry.page && <span className={styles.tocPage}>หน้า {entry.page}</span>}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+                {hasMore && (
+                  <button
+                    type="button"
+                    className={styles.tocToggle}
+                    onClick={() => setTocExpanded((v) => !v)}
+                  >
+                    {tocExpanded
+                      ? 'ย่อสารบัญ'
+                      : `แสดงสารบัญทั้งหมด (${tocEntries.length} หัวข้อ)`}
+                  </button>
+                )}
+              </section>
+            );
+          })()}
 
           {seriesBooks.length > 1 && (() => {
             const currentIdx = seriesBooks.findIndex(({ book: sb }) => String(sb.id) === String(id));
