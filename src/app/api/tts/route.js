@@ -6,6 +6,79 @@ export const dynamic = 'force-dynamic';
 
 const MAX_CHARS = 1500;
 
+// ElevenLabs premade voices (Multilingual v2 supports Thai + Arabic + English naturally)
+// Brian (male, warm narrator) & Rachel/Sarah (female, calm natural narrator)
+const ELEVENLABS_VOICES = {
+  male: 'nPczCjzI2devNBz1zQrb',   // Brian — warm, clear, natural narrator
+  female: 'EXAVITQu4vr4xnSDxMaL', // Sarah — soft, natural conversational voice
+};
+
+// When ElevenLabs monthly free quota (10,000 chars) is exhausted, pause trying
+// ElevenLabs for 1 hour and seamlessly route to free Microsoft Edge Neural TTS.
+let elevenLabsCooldownUntil = 0;
+
+function pickElevenLabsVoiceId(requestedVoice) {
+  const isFemale = /Premwadee|Zariyah|Aria|female/i.test(String(requestedVoice || ''));
+  return isFemale ? ELEVENLABS_VOICES.female : ELEVENLABS_VOICES.male;
+}
+
+async function synthesizeElevenLabs(text, requestedVoice) {
+  const apiKey = process.env.ELEVENLABS_API_KEY?.trim();
+  if (!apiKey) return null;
+  if (Date.now() < elevenLabsCooldownUntil) return null;
+
+  const voiceId = pickElevenLabsVoiceId(requestedVoice);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 22000);
+  try {
+    const res = await fetch(
+      `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}?output_format=mp3_44100_128`,
+      {
+        method: 'POST',
+        headers: {
+          'xi-api-key': apiKey,
+          'Content-Type': 'application/json',
+          Accept: 'audio/mpeg',
+        },
+        body: JSON.stringify({
+          text,
+          model_id: 'eleven_multilingual_v2',
+          voice_settings: {
+            stability: 0.55,
+            similarity_boost: 0.75,
+            style: 0.15,
+            use_speaker_boost: true,
+          },
+        }),
+        signal: controller.signal,
+      },
+    );
+
+    if (res.status === 401 || res.status === 402 || res.status === 429) {
+      const errText = await res.text().catch(() => '');
+      console.warn(`ElevenLabs quota/limit hit (${res.status}), switching to free Edge Neural TTS:`, errText.slice(0, 200));
+      // Cooldown 1 hour when quota exhausted so every subsequent chunk goes straight to free TTS
+      if (res.status === 401 || res.status === 402 || /quota|credit|limit/i.test(errText)) {
+        elevenLabsCooldownUntil = Date.now() + 60 * 60 * 1000;
+      }
+      return null;
+    }
+
+    if (!res.ok) {
+      console.warn(`ElevenLabs HTTP ${res.status}, falling back to free Edge Neural TTS`);
+      return null;
+    }
+
+    const buf = Buffer.from(await res.arrayBuffer());
+    return buf.length > 0 ? buf : null;
+  } catch (err) {
+    console.warn('ElevenLabs request error, falling back to free Edge Neural TTS:', err?.message || err);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function formatRate(rate) {
   const num = Number(rate);
   if (!Number.isFinite(num)) return '+0%';
@@ -154,6 +227,23 @@ export async function POST(request) {
   const rate = formatRate(body?.rate ?? 1);
   const pitch = formatPitch(body?.pitch ?? 0);
 
+  // 1. Try ElevenLabs Multilingual v2 first (human-like voice).
+  //    If ELEVENLABS_API_KEY is unset or the 10,000-char free monthly quota runs
+  //    out, this returns null and seamlessly falls back to free Edge Neural TTS.
+  const elevenBuffer = await synthesizeElevenLabs(text, requestedVoice);
+  if (elevenBuffer) {
+    return new Response(elevenBuffer, {
+      status: 200,
+      headers: {
+        'Content-Type': 'audio/mpeg',
+        'Content-Length': String(elevenBuffer.length),
+        'X-TTS-Provider': 'elevenlabs',
+        'Cache-Control': 'private, max-age=3600',
+      },
+    });
+  }
+
+  // 2. Free unlimited fallback: Microsoft Edge Neural TTS
   const candidates = [requestedVoice];
   if (FALLBACK_VOICE[requestedVoice]) {
     candidates.push(FALLBACK_VOICE[requestedVoice]);
@@ -168,6 +258,7 @@ export async function POST(request) {
         headers: {
           'Content-Type': 'audio/mpeg',
           'Content-Length': String(audioBuffer.length),
+          'X-TTS-Provider': 'edge-neural',
           'X-TTS-Voice': voice,
           'Cache-Control': 'private, max-age=3600',
         },
