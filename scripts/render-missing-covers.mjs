@@ -44,7 +44,7 @@ if (!IMGBB_KEY) {
   process.exit(1);
 }
 
-const MAX_PDF_BYTES = 35 * 1024 * 1024;
+const MAX_PDF_BYTES = 350 * 1024 * 1024;
 const TMP_DIR = path.join(os.tmpdir(), 'al-maktabah-covers');
 fs.mkdirSync(TMP_DIR, { recursive: true });
 
@@ -140,14 +140,14 @@ async function checkImageUrl(url) {
 async function downloadPdf(driveUrl, destPath) {
   const driveId = extractDriveId(driveUrl);
   const url = driveId
-    ? `https://drive.google.com/uc?export=download&id=${encodeURIComponent(driveId)}`
+    ? `https://drive.usercontent.google.com/download?id=${encodeURIComponent(driveId)}&export=download&confirm=t`
     : /^https?:\/\/.+\.pdf(\?|$)/i.test(driveUrl)
       ? driveUrl
       : '';
   if (!url) return false;
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), 90000);
   try {
     const res = await fetch(url, {
       redirect: 'follow',
