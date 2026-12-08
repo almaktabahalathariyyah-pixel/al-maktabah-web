@@ -21,8 +21,55 @@ function formatPitch(pitch) {
   return `${clamped >= 0 ? '+' : ''}${clamped}Hz`;
 }
 
+/**
+ * Maps Thai-Arabic Islamic transliterations (especially phinthu `ฺ` and silent
+ * `ฮ์/ฮฺ` endings that Thai TTS mispronounces or splits awkwardly) into natural
+ * Thai phonetic spelling — only for audio synthesis, never altering displayed text.
+ */
+const ISLAMIC_PRONUNCIATION_RULES = [
+  [/ศ็อลลัลลอฮุอะลัยฮิวะสัลลัม|ซ็อลลัลลอฮุอะลัยฮิวะสัลลัม|ศอลลัลลอฮุอะลัยฮิวะสัลลัม/g, 'ศ็อลลัลลอฮุ อะลัยฮิ วะสัลลัม'],
+  [/อัสสะลามุอะลัยกุม|อัสสลามุอะลัยกุม/g, 'อัสสะลามุ อะลัยกุม'],
+  [/วะอะลัยกุมุสสะลาม/g, 'วะอะลัยกุมุส สะลาม'],
+  [/ร่อซูลุลลอฮ[์ฺ]?|เราะซูลุลลอฮ[์ฺ]?|รซูลุลลอฮ[์ฺ]?/g, 'เราะซูลุลเลาะ'],
+  [/บิสมิลลาฮ[์ฺ]?/g, 'บิสมิลละ'],
+  [/อัลฮัมดุลิลลาฮ[์ฺ]?/g, 'อัลฮัมดุลิลละ'],
+  [/อินชาอัลลอฮ[์ฺ]?/g, 'อินชาอัลเลาะ'],
+  [/มาชาอัลลอฮ[์ฺ]?/g, 'มาชาอัลเลาะ'],
+  [/ซุบฮานัลลอฮ[์ฺ]?/g, 'ซุบฮานัลเลาะ'],
+  [/อัลลอฮุอักบัร/g, 'อัลลอฮุ อักบัร'],
+  [/อัลลอฮ[์ฺ](?![ุูัิีึืเแโใไ])/g, 'อัลเลาะ'],
+  [/อัลลอฮ(?=\s|$|[.,!?])/g, 'อัลเลาะ'],
+  [/ฟิกฮ[์ฺ]?/g, 'ฟิก'],
+  [/หะดีษ|ฮะดีษ|หะดิษ|ฮะดิษ/g, 'หะดีส'],
+  [/ซะกาต|ษะกาต/g, 'ซะกาด'],
+  [/ฮัจญ[์ฺ]?|หัจญ[์ฺ]?/g, 'ฮัจ'],
+  [/อุมเราะฮ[์ฺ]?/g, 'อุมเราะ'],
+  [/ซุนนะฮ[์ฺ]?|สุนนะฮ[์ฺ]?/g, 'ซุนนะ'],
+  [/บิดอะฮ[์ฺ]?/g, 'บิดอะ'],
+  [/อะกีดะฮ[์ฺ]?/g, 'อะกีดะ'],
+  [/ชะรีอะฮ[์ฺ]?/g, 'ชะรีอะ'],
+  [/เตาบะฮ[์ฺ]?/g, 'เตาบะ'],
+  [/ดะอ์วะฮ[์ฺ]?|ดะอฺวะฮ[์ฺ]?/g, 'ดะวะ'],
+  [/อัลมักตะบะฮ[์ฺ]?/g, 'อัลมักตะบะ'],
+  [/ดุอาอ[์ฺ]?/g, 'ดุอา'],
+  [/ศอฮาบะฮ[์ฺ]?|ซอฮาบะฮ[์ฺ]?/g, 'ศอฮาบะ'],
+  [/นิกาห[์ฺ]?|นิกาฮ[์ฺ]?/g, 'นิกะ'],
+  [/วะฮาบี/g, 'วะฮาบี'],
+  // Strip stray Thai phinthu (ฺ) which breaks Thai TTS word segmentation
+  [/\u0E3A/g, ''],
+];
+
+function applyPronunciationLexicon(text) {
+  let out = text;
+  for (const [pattern, replacement] of ISLAMIC_PRONUNCIATION_RULES) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
 function sanitizeForTts(text) {
-  return String(text ?? '')
+  const normalized = applyPronunciationLexicon(String(text ?? ''));
+  return normalized
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ' ')
     // Escape XML special characters so SSML stays valid for arbitrary Facebook/web text
     .replace(/&/g, '&amp;')
